@@ -5,7 +5,7 @@ from tqdm import tqdm
 import time
 import csv
 import os
-from sklearn.metrics import accuracy_score, f1_score, classification_report
+from sklearn.metrics import accuracy_score, f1_score, classification_report, recall_score
 from lib.model_develop_utils import GradualWarmupScheduler
 
 
@@ -100,6 +100,9 @@ def train_base_multi_brca(model, cost, optimizer, train_loader, test_loader, sch
     epoch = 0
     accuracy_best = 0
     log_list = []
+    class_labels = list(range(int(args.class_num)))
+    best_record = None
+    last_record = None
 
     if args.retrain:
         if not os.path.exists(models_dir):
@@ -158,11 +161,27 @@ def train_base_multi_brca(model, cost, optimizer, train_loader, test_loader, sch
         model.eval()
         accuracy_test, true_labels, pred_labels = calc_accuracy_brca(model, loader=test_loader, verbose=True)
 
-        f1_macro = f1_score(true_labels, pred_labels, average='macro')
-        f1_weighted = f1_score(true_labels, pred_labels, average='weighted')
+        f1_macro = f1_score(true_labels, pred_labels, average='macro', zero_division=0)
+        f1_weighted = f1_score(true_labels, pred_labels, average='weighted', zero_division=0)
+        recalls = recall_score(
+            true_labels, pred_labels, labels=class_labels, average=None, zero_division=0
+        )
+        recalls = np.asarray(recalls, dtype=float)
+        recall_str = ",".join("{:.4f}".format(value) for value in recalls)
 
-        if accuracy_test > accuracy_best and epoch > 5:  # 跳过前几个epoch
+        last_record = {
+            "epoch": epoch,
+            "accuracy": float(accuracy_test),
+            "f1_macro": float(f1_macro),
+            "f1_weighted": float(f1_weighted),
+            "recall_per_class": recalls.copy(),
+            "y_true": np.asarray(true_labels),
+            "y_pred": np.asarray(pred_labels),
+        }
+
+        if accuracy_test > accuracy_best and epoch > 5:
             accuracy_best = accuracy_test
+            best_record = last_record
             save_path = os.path.join(args.model_root, args.name + '.pth')
             torch.save(model.state_dict(), save_path)
 
@@ -170,10 +189,11 @@ def train_base_multi_brca(model, cost, optimizer, train_loader, test_loader, sch
         log_list.append(accuracy_test)
         log_list.append(f1_macro)
         log_list.append(f1_weighted)
+        log_list.extend(float("%.6f" % value) for value in recalls)
         log_list.append(accuracy_best)
 
-        print("Epoch {}, loss={:.5f}, accuracy_test={:.5f}, f1_macro={:.5f}, f1_weighted={:.5f}, accuracy_best={:.5f}".format(
-            epoch, train_loss / len(train_loader), accuracy_test, f1_macro, f1_weighted, accuracy_best))
+        print("Epoch {}, loss={:.5f}, accuracy_test={:.5f}, f1_macro={:.5f}, f1_weighted={:.5f}, recall_per_class=[{}], accuracy_best={:.5f}".format(
+            epoch, train_loss / len(train_loader), accuracy_test, f1_macro, f1_weighted, recall_str, accuracy_best))
 
         train_loss = 0
 
@@ -208,5 +228,30 @@ def train_base_multi_brca(model, cost, optimizer, train_loader, test_loader, sch
 
     train_duration_sec = int(time.time() - start)
     print("training is end", train_duration_sec)
+
+    if best_record is None:
+        best_record = last_record
+        print("No epoch after the warmup improved accuracy; reporting the last epoch.")
+
+    if best_record is not None:
+        recall_str = ",".join("{:.4f}".format(value) for value in best_record["recall_per_class"])
+        print(
+            "Best checkpoint epoch {}: accuracy={:.4f}, f1_macro={:.4f}, f1_weighted={:.4f}, recall_per_class=[{}]".format(
+                best_record["epoch"],
+                best_record["accuracy"],
+                best_record["f1_macro"],
+                best_record["f1_weighted"],
+                recall_str,
+            )
+        )
+        print(classification_report(
+            best_record["y_true"],
+            best_record["y_pred"],
+            labels=class_labels,
+            digits=4,
+            zero_division=0,
+        ))
+
+    return best_record
 
 
