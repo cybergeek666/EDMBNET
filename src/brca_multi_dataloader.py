@@ -52,6 +52,19 @@ def custom_collate_fn(batch):
     # 返回 (data_list, labels) 格式
     return [modal_1_batch, modal_2_batch, modal_3_batch], labels_batch
 
+def brca_fold_dataloader(views, labels, batch_size, shuffle, drop_last):
+    """DataLoader for one already-scaled CV fold."""
+    from datasets.brca_dataset import BRCAFoldDataset
+
+    dataset = BRCAFoldDataset(views, labels)
+    return torch.utils.data.DataLoader(
+        dataset=dataset,
+        batch_size=batch_size,
+        shuffle=shuffle,
+        num_workers=0,
+        drop_last=drop_last,
+        collate_fn=custom_collate_fn,
+    )
 
 def collate_fn(batch):
     """自定义 collate 函数处理不同长度的序列数据"""
